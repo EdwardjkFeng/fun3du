@@ -10,7 +10,8 @@ import os
 import subprocess
 
 import pandas as pd
-from moviepy.editor import *
+# from moviepy.editor import *
+from moviepy import *
 
 ARKitScenes_url = (
     "https://docs-assets.developer.apple.com/ml-research/datasets/arkitscenes/v1"

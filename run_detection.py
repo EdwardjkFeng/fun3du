@@ -1,4 +1,5 @@
 import os
+os.environ['HF_HOME'] = '/tmp/jfeng/cache/' # Specify cache dir for daic compute nodes
 import sys
 
 import hydra
@@ -10,6 +11,7 @@ import json
 import math
 from os.path import join
 from typing import List
+import time
 
 import numpy as np
 import torch
@@ -48,11 +50,12 @@ def make_mask_index(args: DictConfig):
     parser = DataParser(root, split)
 
     visits2videos = io.get_visit_to_videos(root, split)
-    visits = sort_alphanumeric(list(visits2videos.keys()))
+    visits = set(sort_alphanumeric(list(visits2videos.keys())))
 
     start = 0 if args.dataset.start is None else int(args.dataset.start)
     end = len(visits) if args.dataset.end is None else int(args.dataset.end)
-    visit_ids = visits[start:end]
+    visit_ids = sorted(list(visits))[start:end]
+    print(visit_ids)
 
     print(
         f"Processing {end-start} visits (split {args.dataset.split}), from {visit_ids[0]} to {visit_ids[-1]}"
@@ -117,11 +120,11 @@ def run_owl2_rsam(args: argparse.Namespace, bs: int = 20):
     owl_m, owl_p, sam_m, sam_p = init_detection(device)
 
     visits2videos = io.get_visit_to_videos(root, split)
-    visits = sort_alphanumeric(list(visits2videos.keys()))
+    visits = sort_alphanumeric(set(list(visits2videos.keys())))
 
     start = 0 if args.dataset.start is None else int(args.dataset.start)
     end = len(visits) if args.dataset.end is None else int(args.dataset.end)
-    visits = visits[start:end]
+    visits = list(visits)[start:end]
 
     print(
         f"Running detection for {end-start} visits (split {args.dataset.split}), from {visits[0]} to {visits[-1]}"
@@ -129,6 +132,8 @@ def run_owl2_rsam(args: argparse.Namespace, bs: int = 20):
     parser = DataParser(root, split)
 
     # iterate over visits
+    times_per_scene = []
+    results_str = ""
     for visit_id in tqdm(visits):
 
         print("Processing ", visit_id)
@@ -138,16 +143,19 @@ def run_owl2_rsam(args: argparse.Namespace, bs: int = 20):
         llm_prompts = parser.get_llm_prompts(visit_id, args.llm_type)
         prompts = [p.lower() for p in list(llm_prompts.keys())]
         # iterate over videos in each visit
+        times_per_video = []
         for video_id in video_list:
+            time_start_video = time.time()
 
-            os.mkdir(
+            os.makedirs(
                 join(
                     args.dataset.root,
                     args.dataset.split,
                     visit_id,
                     video_id,
                     args.mask_type,
-                )
+                ),
+                exist_ok=True
             )
 
             visit_masks[video_id] = dict()
@@ -209,9 +217,23 @@ def run_owl2_rsam(args: argparse.Namespace, bs: int = 20):
                         print(
                             "Empty frame {},{},{}".format(visit_id, video_id, frame_id)
                         )
+            times_per_video.append(time.time() - time_start_video)
+            print(f"Scene: {visit_id}, Video: {video_id}, {len(frame_ids)} frames, Time: {times_per_video[-1]:.2f} seconds\n")
+            results_str += f"Scene: {visit_id}, Video: {video_id}, {len(frame_ids)} frames, Time: {times_per_video[-1]:.2f} seconds\n"
+            
+        times_per_scene.append(np.mean(times_per_video))
+        
+    print(f"[INFO] Average time per scene: {np.mean(times_per_scene):.2f} seconds")
+    results_str += f"Average time per scene: {np.mean(times_per_scene):.2f} seconds\n"
+    # Save results to a text file
+    results_path = os.path.join(args.exp_root, args.exp_name, f"time_profile_{visits[0]}-{visits[-1]}.txt")
+    with open(results_path, 'a') as f:
+        f.write(results_str)
+    print(f"[INFO] Results saved to {results_path}")
+        
 
 
-@hydra.main(version_base=None, config_path="configs", config_name="config")
+@hydra.main(config_path="configs", config_name="config")
 def main(args: DictConfig):
 
     run_owl2_rsam(args, bs=10)

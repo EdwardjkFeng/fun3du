@@ -7,3 +7,5 @@ exps
 ollama
 *.sh
 *.cfg
+outputs*/
+.ipynb_checkpoints/

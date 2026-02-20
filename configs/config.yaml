@@ -1,4 +1,4 @@
-exp_root : exps   # path to the folder with experiments
+exp_root : exps_qwen   # path to the folder with experiments
 exp_name : debug  # experiment name, folder in exp_root/
 device : cuda
 debug_viz: False
@@ -20,3 +20,6 @@ frame_sampling:
 
 molmo_prompt: original # default, synonims. Only influences molmo
 threshold: 0.7         # used in evaluation 
+
+save_results: True
+# viz: True

@@ -1,4 +1,5 @@
 import os
+os.environ['HF_HOME'] = '/tmp/jfeng/cache/' # Specify cache dir for daic compute nodes
 import sys
 sys.path.append(os.getcwd())
 import numpy as np
@@ -19,6 +20,9 @@ from utils.hf_models import (
 )
 from utils.misc import args2dict, make_frame_data, sort_alphanumeric
 from utils.sun3d.data_parser import DataParser
+
+from tqdm import tqdm
+import time
 
 
 def get_molmo_prompt(visit_id: str, desc_id: str, llm_annot: dict, type: str) -> str:
@@ -156,7 +160,7 @@ def save_record(path: str, data: dict):
         )
 
 
-@hydra.main(version_base=None, config_path="configs", config_name="config")
+@hydra.main(config_path="configs", config_name="config")
 def molmo_pipeline(args: DictConfig):
 
     """
@@ -178,17 +182,23 @@ def molmo_pipeline(args: DictConfig):
         OmegaConf.save(args, f)
 
     parser = DataParser(args.dataset.root, args.dataset.split)
-    visits = sort_alphanumeric(parser.get_visits())
+    visits = set(sort_alphanumeric(parser.get_visits()))
     start = 0 if args.dataset.start is None else int(args.dataset.start)
     end = len(visits) if args.dataset.end is None else int(args.dataset.end)
-    visit_ids = visits[start:end]
+    visit_ids = sorted(list(visits))[start:end]
+    print(visit_ids)
 
     print(
         f"Running molmo on {end-start} visits (split {args.dataset.split}), from {visit_ids[0]} to {visit_ids[-1]}"
     )
 
     # iterate over visits
-    for visit_id in visit_ids:
+    time_s = time.time()
+    desc_count = 0
+    results_path = os.path.join(args.exp_root, args.exp_name, args.frame_folder, "time_profile.txt")
+    
+    for visit_id in tqdm(visit_ids):
+        print(visit_id)
 
         desc_data = parser.get_descriptions(visit_id)
         llm_data = parser.get_llm_data(visit_id, args.llm_type)
@@ -197,6 +207,7 @@ def molmo_pipeline(args: DictConfig):
         obj_data = make_object_data(visit_id, desc_data, llm_data)
         obj_frames_data = dict()
         for obj_id in obj_data.keys():
+            print("Loading index")
             # pre-loads all context object objects of this visit
             obj_frames_data[obj_id] = io.sample_scored_frames(
                 parser,
@@ -208,7 +219,10 @@ def molmo_pipeline(args: DictConfig):
             )
 
         for desc_annot, llm_annot in zip(desc_data, llm_data):
+            desc_count += 1
+            time_start_desc = time.time()
             desc_id = desc_annot["desc_id"]
+            print(desc_id)
 
             (molmo_prompt, func_object, ctx_object) = get_molmo_prompt(
                 visit_id, desc_id, llm_annot, args.molmo_prompt
@@ -231,9 +245,10 @@ def molmo_pipeline(args: DictConfig):
 
             # contextual object must be valid, otherwise there is an error, i.e. and empty mask.
             if ctx_object is not None:
+                print("Running Molmo")
                 molmo_frames = obj_frames_data[ctx_object]
 
-                for frame_data in zip(*molmo_frames.values()):
+                for frame_data in tqdm(zip(*molmo_frames.values()), total=len(next(iter(molmo_frames.values()))), desc=f"Processing frames for {ctx_object}"):
 
                     points, masks, scores = get_molmo_sam_masks(
                         molmo_model,
@@ -254,6 +269,7 @@ def molmo_pipeline(args: DictConfig):
                     score_list.append(scores)
                     point_list.append(points)
                     # first is always image
+                print(mask_n)
 
                 # add info about functional object mask
                 molmo_frames = make_frame_data(
@@ -265,7 +281,21 @@ def molmo_pipeline(args: DictConfig):
                 else:
                     save_record(desc_path, None)
             else:
+                print(f"{ctx_object} is none")
                 save_record(desc_path, None)
+
+            with open(results_path, 'a') as f:
+                f.write(f"Runtime for f{desc_id}: {(time.time() - time_start_desc):.2f}s\n")
+                
+    time_total = time.time() - time_s
+    print(f"[INFO] Totol runtime: {time_total:.2f}s for {desc_count} queries.")
+    result_str = f"[INFO] Totol runtime: {time_total:.2f}s for {desc_count} queries.\n"
+    print(f"[INFO] Average runtime: {time_total/desc_count:.2f}s per tasks.")
+    result_str += f"[INFO] Average runtime: {time_total/desc_count:.2f}s per tasks."
+    
+    with open(results_path, 'a') as f:
+        f.write(result_str)
+    print(f"[INFO] Results saved to {results_path}")
 
 
 if __name__ == "__main__":

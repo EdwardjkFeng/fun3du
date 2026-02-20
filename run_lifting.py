@@ -1,4 +1,5 @@
 import os
+os.environ['HF_HOME'] = '/tmp/jfeng/cache/' # Specify cache dir for daic compute nodes
 import sys
 
 import torch
@@ -121,13 +122,13 @@ def get_prediction(
     Reads prediction, and stuff needed for lifting
     """
     try:
-        path = join("exps", exp, frame_folder, f"{visit_id}_{desc_id}.npz")
+        path = join("exps_qwen", exp, frame_folder, f"{visit_id}_{desc_id}.npz") #TODO changed exps_qwen
         data = np.load(path)
         if data["frame_ids"].shape[0] == 1:
             if data["frame_ids"][0] == 0:
                 print("Nothing found in {} {}".format(visit_id, desc_id))
                 return None
-
+    
         all_mask_data = {k: data[k] for k in list(data.keys())}
         all_mask_data["depth_paths"] = list()
         all_mask_data["rgb_paths"] = list()
@@ -185,7 +186,7 @@ def save_record(path: str, n_points: int, data: dict):
         np.savez_compressed(path, acc_f=np.zeros(n_points), n_views=np.asarray([1]))
 
 
-@hydra.main(version_base=None, config_path="configs", config_name="config")
+@hydra.main(config_path="configs", config_name="config")
 def run_lifting(args: DictConfig) -> dict:
     """
     Lifts the masks obtained in the previous step
@@ -195,11 +196,12 @@ def run_lifting(args: DictConfig) -> dict:
         print(f"{k} : {v}")
 
     parser = DataParser(args.dataset.root, args.dataset.split)
-    visits = sort_alphanumeric(parser.get_visits())
+    visits = set(sort_alphanumeric(parser.get_visits()))
     start = 0 if args.dataset.start is None else int(args.dataset.start)
     end = len(visits) if args.dataset.end is None else int(args.dataset.end)
-    visit_ids = visits[start:end]
-
+    visit_ids = sorted(list(visits))[start:end]
+    print(visit_ids)
+    
     print(
         f"Running multi-view agreement on {end-start} visits (split {args.dataset.split}), from {visit_ids[0]} to {visit_ids[-1]}"
     )

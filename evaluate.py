@@ -1,4 +1,5 @@
 import os
+os.environ['HF_HOME'] = '/tmp/jfeng/cache/' # Specify cache dir for daic compute nodes
 import sys
 
 import torch
@@ -14,11 +15,11 @@ from tqdm import tqdm
 
 from utils import io
 from utils.evaluator import Segment3DEvaluator
-from utils.misc import np_normalize
+from utils.misc import np_normalize, sort_alphanumeric
 from utils.sun3d.data_parser import DataParser
 
 
-def viz_3d_masks(pcd: np.array, gt_mask: np.array, pred_mask: np.array) -> None:
+def viz_3d_masks(pcd: np.array, gt_mask: np.array, pred_mask: np.array, outfile: str) -> None:
     """
     Visualizes predicted masks agains a ground truth. Keys:
     Masks are represented as binary masks
@@ -59,7 +60,8 @@ def viz_3d_masks(pcd: np.array, gt_mask: np.array, pred_mask: np.array) -> None:
         origin=[0, 0, 0],  # The origin of the coordinate frame
     )
 
-    o3d.visualization.draw_geometries([o3d_pcd])
+    # o3d.visualization.draw_geometries([o3d_pcd])
+    o3d.io.write_point_cloud(outfile, o3d_pcd)
 
 
 def get_present_annots(path: str) -> dict:
@@ -97,7 +99,7 @@ def post_process_pcd(
     return torch.tensor(pred_mask)
 
 
-@hydra.main(version_base=None, config_path="configs", config_name="config")
+@hydra.main(config_path="configs", config_name="config")
 def main(args: DictConfig):
 
     evaluate_molmo(args)
@@ -111,7 +113,12 @@ def evaluate_molmo(args: DictConfig) -> dict:
     exp_tag = f"{args.exp_name} {args.pcds_folder}_($>${args.threshold})"
     evaluator = Segment3DEvaluator(exp_tag)
     parser = DataParser(args.dataset.root, args.dataset.split)
-    visits = io.get_visit_to_videos(args.dataset.root, args.dataset.split).keys()
+    # visits = set(io.get_visit_to_videos(args.dataset.root, args.dataset.split).keys())
+    visits = set(sort_alphanumeric(parser.get_visits()))
+    start = 0 if args.dataset.start is None else int(args.dataset.start)
+    end = len(visits) if args.dataset.end is None else int(args.dataset.end)
+    visits = sorted(list(visits))[start:end]
+    print(visits)
 
     for visit_id in tqdm(visits):
         print(visit_id)
@@ -149,14 +156,21 @@ def evaluate_molmo(args: DictConfig) -> dict:
                     )
                 )
                 pred_mask = torch.zeros(full_pcd.shape[0])
+            
+            #TODO added to match the modification in t-funs3d eval script
+            if pred_mask.sum() == 0:
+                print(f"[Warning] Predicted mask for {visit_id},{desc_id} does not exist, setting it to empty mask.")
+                continue
 
             evaluator.register([visit_id], [desc_id], gt_mask, pred_mask)
 
             if "viz" in args:
+                os.makedirs(join(args.exp_root, args.exp_name, visit_id), exist_ok=True)
                 viz_3d_masks(
                     full_pcd,
                     gt_mask.numpy(),
                     pred_mask.numpy(),
+                    f"{args.exp_root}/{args.exp_name}/{visit_id}/results_pcd_{desc_id}.ply"
                 )
 
     print(evaluator.get_latex_str())
